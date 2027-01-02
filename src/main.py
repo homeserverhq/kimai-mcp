@@ -259,7 +259,7 @@ class CreateTimesheetParam(BaseModel):
     description: str = Field(description="Work description.")
     billable: bool = Field(description="Whether the entry is billable.")
     end: str = Field(default="", description="End datetime in ISO 8601 format; empty starts a timer.")
-    tags: str = Field(default="", description="Comma-separated tag names (e.g. dev,urgent).")
+    tags: str = Field(default="", description="Comma-separated tag names (e.g. dev,urgent); Kimai silently drops unknown names unless the tag already exists and is visible.")
     exported: bool = Field(default=False, description="Whether the entry is marked exported.")
     user: int = Field(default=0, description="User ID; 0 means the current user.")
     break_minutes: int = Field(default=0, description="Break duration in seconds mapped to Kimai break.")
@@ -279,7 +279,7 @@ class UpdateTimesheetParam(BaseModel):
     description: Optional[str] = Field(default=None, description="New work description.")
     billable: Optional[bool] = Field(default=None, description="New billable flag.")
     end: Optional[str] = Field(default=None, description="New end datetime in ISO 8601 format.")
-    tags: Optional[str] = Field(default=None, description="New comma-separated tag names.")
+    tags: Optional[str] = Field(default=None, description="New comma-separated tag names; Kimai silently drops unknown names unless the tag already exists and is visible.")
     exported: Optional[bool] = Field(default=None, description="New exported flag.")
     user: Optional[int] = Field(default=None, description="New user ID.")
     break_minutes: Optional[int] = Field(default=None, description="New break duration in seconds mapped to Kimai break.")
@@ -571,6 +571,7 @@ async def create_customer(
         invoiceTemplate=invoiceTemplate,
         invoiceEmail=invoiceEmail,
         buyerReference=buyerReference,
+        teams=teams,
         budget=budget,
         timeBudget=timeBudget,
         budgetType=budgetType,
@@ -1021,6 +1022,7 @@ async def create_project(
         start=start,
         end=end,
         lockedUntil=lockedUntil,
+        teams=teams,
         budget=budget,
         timeBudget=timeBudget,
         budgetType=budgetType,
@@ -1386,6 +1388,7 @@ async def create_activity(
         visible=visible,
         number=number,
         invoiceText=invoiceText,
+        teams=teams,
         budget=budget,
         timeBudget=timeBudget,
         budgetType=budgetType,
@@ -1669,7 +1672,7 @@ async def create_timesheet(
         description: Work description.
         billable: Whether the entry is billable.
         end: ISO 8601 format (2026-06-22T15:00:00-04:00). Empty starts a running timer.
-        tags: Comma-separated tag names.
+        tags: Comma-separated tag names; Kimai silently drops unknown names unless the tag already exists and is visible.
         exported: Whether the entry is marked exported. Defaults to False.
         user: User ID; 0 means the current user.
         break_minutes: Break duration in seconds. Defaults to 0.
@@ -1726,7 +1729,7 @@ async def update_timesheet(
         description: New work description.
         billable: New billable flag.
         end: ISO 8601 format (2026-06-22T15:00:00-04:00).
-        tags: New comma-separated tag names.
+        tags: New comma-separated tag names; Kimai silently drops unknown names unless the tag already exists and is visible.
         exported: New exported flag.
         user: New user ID.
         break_minutes: New break duration in seconds.

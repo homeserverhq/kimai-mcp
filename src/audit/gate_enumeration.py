@@ -73,12 +73,15 @@ def run_gate_enumeration(run, full_run: bool = True) -> None:
             keys = set(response)
             extras = sorted(keys - common)
             if gate_on:
-                if known_extras and not extras:
-                    failures.append(
-                        f"response[{idx}] gate-on missing projectable extras "
-                        f"{known_extras}; keys={sorted(keys)}"
-                    )
-                if not known_extras and extras:
+                if known_extras:
+                    missing_extras = sorted(set(known_extras) - keys)
+                    if missing_extras:
+                        failures.append(
+                            f"response[{idx}] gate-on missing projectable extras "
+                            f"{missing_extras}; expected all {known_extras}; "
+                            f"keys={sorted(keys)}"
+                        )
+                elif extras:
                     failures.append(
                         f"response[{idx}] gate-on returned unexpected fields {extras}"
                     )

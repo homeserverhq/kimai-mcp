@@ -323,29 +323,36 @@ def main(argv: list[str] | None = None) -> int:
         "Soft deletes/trash: Kimai delete endpoints hard-delete rows; there is no "
         "trash status. Update tools expose no delete-like status field.",
         "Unavoidable residue: none. Cleanup removes every created fixture "
-        "including nested customer/project/activity comments and rates; rate "
-        "residue is tracked by composite parent container identifiers and "
-        "comment residue by message prefix plus tracked identifiers. The "
-        "disposable tenant user is deleted via the admin web flow and its token "
-        "verified rejected (401).",
+        "including nested customer/project/activity comments and rates; nested "
+        "comment and rate residue is tracked by composite parent container "
+        "identifiers and directly retained deleted identifiers (comments are "
+        "also prefix-scanned). The disposable tenant user is deleted via the "
+        "admin web flow and its token verified rejected (401).",
         "Public-capability reads: none. All reads require a per-user Bearer "
         "token. Kimai default ROLE_USER can list visible customers/projects/"
         "activities but detail reads and mutations return 403; timesheets are "
         "private per user. The isolation contract asserts this actual behavior.",
-        "Tenant isolation: a disposable second user is created via admin REST "
-        "POST /api/users and its API token minted via the admin web profile "
-        "flow using KIMAI_ADMIN_USER/KIMAI_ADMIN_EMAIL and KIMAI_ADMIN_PASSWORD; "
-        "missing credentials fail closed unless --no-tenant/AUDIT_TENANT=false; "
-        "partial setup is tracked and cleaned up by teardown.",
+        "Tenant isolation: the admin web login is validated before creating "
+        "the disposable second user via admin REST POST /api/users, and its API "
+        "token is minted via the admin web profile flow using "
+        "KIMAI_ADMIN_USER/KIMAI_ADMIN_EMAIL and KIMAI_ADMIN_PASSWORD; missing or "
+        "wrong credentials fail closed with zero created users unless "
+        "--no-tenant/AUDIT_TENANT=false; any partial setup is tracked and "
+        "cleaned up by teardown.",
         "Nested coverage: the live schema exposes array-of-primitive params "
         "(teams, customers, projects, activities, users, tags, member_user_ids, "
         "status) and no nested object/array-of-object params; every array param "
-        "is exercised with non-empty input in the arrays/filter contract.",
+        "is exercised with non-empty input in the arrays/filter contract, and "
+        "non-empty teams/member_user_ids inputs are asserted to persist on full "
+        "readback and team relation lists.",
         "Pagination: Kimai list APIs return plain JSON arrays; pagination "
         "metadata is carried in HTTP headers not exposed in the MCP body. The "
         "client validates page>=0 and size 0..500; the pagination contract loops "
         "pages with no duplicates/termination failure and asserts bounds "
-        "rejection.",
+        "rejection. Projection list assertions and smoke leak scans explicitly "
+        "pass all-pages sentinel page=0,size=0 on every paginated endpoint; "
+        "nested comments/rates, active/recent/favorite lists have no page "
+        "parameter and are read in full.",
         "External side effects: none; every tool is openWorldHint=False.",
     ])
 

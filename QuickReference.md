@@ -19,7 +19,7 @@
 | Dates | Datetime params (`begin`, `end`, `modified_after`, timesheet list filters) accept ISO 8601 with explicit offset or `Z`, reject naive/space/epoch/date-only with clear `ValueError`; responses return ISO 8601 `+00:00`. Project `orderDate`, `lockedUntil`, `start`, `end` are date-only (`YYYY-MM-DD`) and reject datetimes. No ISO duration params exist (`break` is integer seconds). |
 | Gates | Aggregate lists apply `include_all_fields if ALLOW_ALL_AGGREGATE else False`; single-record GETs and read-only `search_tags` expose caller `include_all_fields` directly; create/update/toggle/duplicate/stop/restart/team-relation mutators hardcode `include_all_fields=ALLOW_ALL_AGGREGATE` without exposing the parameter. Delete tools and favorite add/remove return custom dicts and do not gate. Exact docstring/schema text: `Default False (common fields only). Set True for all fields.` |
 | Delete idempotence | Probed live: all DELETE endpoints return 404 on repeat, team relation remove returns 400; delete/remove tools use `destructiveHint=True, idempotentHint=False`. `add_favorite_timesheet` and `remove_favorite_timesheet` return 204 on repeat (remove is destructive/idempotent true); `stop_timesheet` returns 200 on repeat (idempotent true). |
-| Tenant isolation | API tokens are per user. The semantic audit creates a disposable second user (`audit<run>tenant`) via admin REST `POST /api/users`, mints its token via the admin web profile flow, verifies timesheet privacy/detail and mutation permission denial, guard refusal with zero calls, and deletes the user via the web admin flow (token verified rejected 401). Missing admin credentials fail closed unless `--no-tenant` / `AUDIT_TENANT=false`. Kimai default `ROLE_USER` can list visible customers/projects/activities but detail reads and mutations return 403. No public-capability read endpoints exist. |
+| Tenant isolation | API tokens are per user. The semantic audit validates the admin web login before creating a disposable second user (`audit<run>tenant`) via admin REST `POST /api/users` (wrong admin password exits non-zero with zero created users), mints its token via the admin web profile flow, verifies timesheet privacy/detail and mutation permission denial, guard refusal with zero calls, and deletes the user via the web admin flow (token verified rejected 401). Missing admin credentials fail closed unless `--no-tenant` / `AUDIT_TENANT=false`. Kimai default `ROLE_USER` can list visible customers/projects/activities but detail reads and mutations return 403. No public-capability read endpoints exist. |
 | Key API paths | `/api/{ping,version,plugins,config/timesheet,config/colors,customers,projects,activities,timesheets,teams,tags,invoices,favorites/timesheets,users}`, nested `/{id}/rates`, `/{id}/comments`, `/comments/{id}/pin`, team relations `/{id}/{members,customers,projects,activities}/{itemId}`, timesheet actions `/stop`, `/restart`, `/duplicate`, `/export` |
 | Smoke / audit commands | see below |
 
@@ -95,7 +95,31 @@ docker run -d --name "$APP" --network "$NET" \
 ```bash
 docker build --label "mcpdev.task=${TASK_ID}" --label "mcpdev.owner=${OWNER}" \
   -t "kimai-mcp:${TASK_ID}" /repos/kimai-mcp
-docker rm -f "$MCP_CONTAINER" 2>/dev/null
+# Bounded readiness after EVERY MCP container (re)creation (initial, gate-on,
+# fallback, stateful). Healthy GET /mcp returns 405 stateless or 406 stateful;
+# exits non-zero after 30 failed attempts.
+wait_mcp_ready() {
+  mcp_code=""
+  for i in $(seq 1 30); do
+    mcp_code="$(docker exec "$MCP_CONTAINER" python -c "import urllib.request,urllib.error
+try:
+    urllib.request.urlopen('http://localhost:${MCP_PORT}/mcp')
+    print(200)
+except urllib.error.HTTPError as e:
+    print(e.code)" 2>/dev/null || true)"
+    case "$mcp_code" in
+      405|406)
+        echo "MCP ready after ${i}s (HTTP ${mcp_code})"
+        return 0
+        ;;
+    esac
+    sleep 1
+  done
+  echo "ERROR: MCP not ready after 30s (last HTTP ${mcp_code:-none})" >&2
+  return 1
+}
+
+docker rm -f "$MCP_CONTAINER" 2>/dev/null || true
 docker run -d --name "$MCP_CONTAINER" --network "$NET" \
   --label "mcpdev.task=${TASK_ID}" --label "mcpdev.owner=${OWNER}" \
   -e KIMAI_BASE_URL="http://${APP}:8001" \
@@ -104,14 +128,7 @@ docker run -d --name "$MCP_CONTAINER" --network "$NET" \
   -e ALLOW_ALL_AGGREGATE=false \
   -e IS_STATEFUL=false \
   "kimai-mcp:${TASK_ID}"
-# Bounded readiness after EVERY MCP container (re)creation (initial, gate-on,
-# fallback, stateful):
-until [ "$(docker exec "$MCP_CONTAINER" python -c "import urllib.request,urllib.error
-try:
-    urllib.request.urlopen('http://localhost:${MCP_PORT}/mcp')
-    print(200)
-except urllib.error.HTTPError as e:
-    print(e.code)" 2>/dev/null)" = "405" ]; do sleep 1; done
+wait_mcp_ready || exit 1
 ```
 
 ## Run Tests and Semantic Audit
@@ -139,16 +156,86 @@ docker exec "$MCP_CONTAINER" env MCP_URL="http://localhost:${MCP_PORT}/mcp" \
   python -m src.audit.runner --l0 --quiet
 docker exec "$MCP_CONTAINER" python -m src.audit.selftest
 
-# Aggregate-gate true mode: recreate MCP with -e ALLOW_ALL_AGGREGATE=true and
-# pass ALLOW_ALL_AGGREGATE=true to the audit.
-# PUBLIC_URL fallback: recreate MCP without KIMAI_PUBLIC_URL and run the audit
-# with KIMAI_PUBLIC_URL unset; assertions verify the internal base origin.
 # Invalid-key probe: run src.test_runner with API_KEY=invalid-key-probe and
 # expect a non-zero exit.
 # Tenant fail-closed probe: run the audit without KIMAI_ADMIN_PASSWORD and
-# without --no-tenant; expect a non-zero exit from isolation tenant_setup.
+# without --no-tenant; expect a non-zero exit from isolation tenant_setup and
+# zero created users (admin web login is validated before POST /api/users).
 # Guard zero-call refusal probes are part of the guard domain and fail if any
 # foreign target reaches the MCP transport.
+```
+
+### Aggregate-gate true mode (copy-paste recreate + audit)
+
+```bash
+docker rm -f "$MCP_CONTAINER" 2>/dev/null || true
+docker run -d --name "$MCP_CONTAINER" --network "$NET" \
+  --label "mcpdev.task=${TASK_ID}" --label "mcpdev.owner=${OWNER}" \
+  -e KIMAI_BASE_URL="http://${APP}:8001" \
+  -e KIMAI_PUBLIC_URL="https://kimai.example.com" \
+  -e MCP_SERVER_PORT="$MCP_PORT" \
+  -e ALLOW_ALL_AGGREGATE=true -e IS_STATEFUL=false \
+  "kimai-mcp:${TASK_ID}"
+wait_mcp_ready || exit 1
+
+docker exec "$MCP_CONTAINER" env \
+  API_KEY="$KIMAI_API_KEY" MCP_SERVER_PORT="$MCP_PORT" \
+  MCP_URL="http://localhost:${MCP_PORT}/mcp" \
+  KIMAI_BASE_URL="http://${APP}:8001" \
+  KIMAI_PUBLIC_URL="https://kimai.example.com" \
+  KIMAI_ADMIN_USER=admin KIMAI_ADMIN_EMAIL=admin@example.test \
+  KIMAI_ADMIN_PASSWORD="$ADMIN_PASS" \
+  ALLOW_ALL_AGGREGATE=true IS_STATEFUL=false \
+  python -m src.audit.runner --all \
+  --report /tmp/kimai-audit-gate-on.md --json /tmp/kimai-audit-gate-on.json
+```
+
+### PUBLIC_URL unset fallback (copy-paste recreate + audit)
+
+```bash
+docker rm -f "$MCP_CONTAINER" 2>/dev/null || true
+docker run -d --name "$MCP_CONTAINER" --network "$NET" \
+  --label "mcpdev.task=${TASK_ID}" --label "mcpdev.owner=${OWNER}" \
+  -e KIMAI_BASE_URL="http://${APP}:8001" \
+  -e MCP_SERVER_PORT="$MCP_PORT" \
+  -e ALLOW_ALL_AGGREGATE=false -e IS_STATEFUL=false \
+  "kimai-mcp:${TASK_ID}"
+wait_mcp_ready || exit 1
+
+docker exec "$MCP_CONTAINER" env \
+  API_KEY="$KIMAI_API_KEY" MCP_SERVER_PORT="$MCP_PORT" \
+  MCP_URL="http://localhost:${MCP_PORT}/mcp" \
+  KIMAI_BASE_URL="http://${APP}:8001" \
+  KIMAI_ADMIN_USER=admin KIMAI_ADMIN_EMAIL=admin@example.test \
+  KIMAI_ADMIN_PASSWORD="$ADMIN_PASS" \
+  ALLOW_ALL_AGGREGATE=false IS_STATEFUL=false \
+  python -m src.audit.runner --all \
+  --report /tmp/kimai-audit-fallback.md --json /tmp/kimai-audit-fallback.json
+```
+
+### Stateful mode (copy-paste recreate + audit)
+
+```bash
+docker rm -f "$MCP_CONTAINER" 2>/dev/null || true
+docker run -d --name "$MCP_CONTAINER" --network "$NET" \
+  --label "mcpdev.task=${TASK_ID}" --label "mcpdev.owner=${OWNER}" \
+  -e KIMAI_BASE_URL="http://${APP}:8001" \
+  -e KIMAI_PUBLIC_URL="https://kimai.example.com" \
+  -e MCP_SERVER_PORT="$MCP_PORT" \
+  -e ALLOW_ALL_AGGREGATE=false -e IS_STATEFUL=true \
+  "kimai-mcp:${TASK_ID}"
+wait_mcp_ready || exit 1
+
+docker exec "$MCP_CONTAINER" env \
+  API_KEY="$KIMAI_API_KEY" MCP_SERVER_PORT="$MCP_PORT" \
+  MCP_URL="http://localhost:${MCP_PORT}/mcp" \
+  KIMAI_BASE_URL="http://${APP}:8001" \
+  KIMAI_PUBLIC_URL="https://kimai.example.com" \
+  KIMAI_ADMIN_USER=admin KIMAI_ADMIN_EMAIL=admin@example.test \
+  KIMAI_ADMIN_PASSWORD="$ADMIN_PASS" \
+  ALLOW_ALL_AGGREGATE=false IS_STATEFUL=true \
+  python -m src.audit.runner --all \
+  --report /tmp/kimai-audit-stateful.md --json /tmp/kimai-audit-stateful.json
 ```
 
 ## Teardown
@@ -159,6 +246,17 @@ docker network rm "$NET" 2>/dev/null || true
 docker volume ls -q --filter "label=mcpdev.task=${TASK_ID}" | xargs -r docker volume rm 2>/dev/null || true
 docker images -q --filter "label=mcpdev.task=${TASK_ID}" | xargs -r docker rmi 2>/dev/null || true
 rm -rf "/repos/.mcpdev/${TASK_ID}"
+
+# Verify teardown: all four label queries must print nothing.
+for spec in "container|docker ps -aq" "network|docker network ls -q" \
+  "volume|docker volume ls -q" "image|docker images -q"; do
+  kind="${spec%%|*}"
+  cmd="${spec#*|}"
+  left="$(${cmd} --filter "label=mcpdev.task=${TASK_ID}")"
+  [ -z "$left" ] || { echo "ERROR: ${kind} residue: ${left}" >&2; exit 1; }
+done
+[ ! -e "/repos/.mcpdev/${TASK_ID}" ] || { echo "ERROR: env dir remains" >&2; exit 1; }
+echo "Teardown verified: no task-labelled containers, networks, volumes, or images"
 ```
 
 ## Pitfalls and Timings
@@ -177,6 +275,14 @@ rm -rf "/repos/.mcpdev/${TASK_ID}"
   repeated `tags=x` (client fixed to send plain repeated `tags`). Tags are
   visible-only in `/api/tags` and `/api/tags/find`; create them with
   `visible: true`.
+- **Timesheet tags are silently dropped when unknown/not visible:** Kimai
+  accepts comma-separated timesheet `tags` but ignores any name that does not
+  already exist as a visible tag (write succeeds, readback `tags: []`).
+  Pre-create visible tags before assigning them; tool docstrings note this.
+- **All-pages reads:** paginated list tools accept the all-pages sentinel
+  `page=0,size=0`; smoke leak scans and audit list projection assertions pass
+  it explicitly. Nested comment/rate lists, favorites, and active/recent lists
+  have no `page`/`size` parameters and return their full lists.
 - **Color validation:** Kimai rejects hex colors not in its palette (e.g.
   `#123456` -> "The selected choice is invalid"); use palette colors such as
   `#ff0000`, `#00ff00`, `#0000ff`, `#ff00ff`.

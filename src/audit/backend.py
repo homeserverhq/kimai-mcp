@@ -411,18 +411,21 @@ class KimaiAdapter:
             rid = str(ref.get("id") or "")
             container = str(ref.get("container") or "primary")
             present = False
+            hit_label = f"id={rid}"
             if kind in ("comment", "rate"):
                 parts = container.split(":")
                 if len(parts) >= 3:
                     key = (kind, parts[-2], parts[-1])
                     present = rid in nested_idx.get(key, set())
+                    hit_label = f"id={rid} container={parts[-2]}:{parts[-1]}"
             elif kind == "tag":
                 name = str(ref.get("name") or "")
                 present = bool(name) and name in top_idx.get("tag", set())
+                hit_label = f"name={name}"
             elif kind in top_idx:
                 present = rid in top_idx.get(kind, set())
             if present:
-                tracked_hits.setdefault(kind, []).append(f"id={rid}")
+                tracked_hits.setdefault(kind, []).append(hit_label)
 
         for resource, records in post_records.items():
             matches: list[str] = []
@@ -434,13 +437,17 @@ class KimaiAdapter:
                             matches.append(
                                 f"id={r.get('_composite')} message={message[:80]!r}"
                             )
-                else:
-                    matches.extend(tracked_hits.get("rate", []))
+                for hit in tracked_hits.get(resource, []):
+                    if hit not in matches:
+                        matches.append(hit)
             elif resource == "tag":
                 for r in records:
                     name = str(r.get("name") or "")
                     if prefix.lower() in name.lower():
                         matches.append(f"name={name[:80]!r}")
+                for hit in tracked_hits.get(resource, []):
+                    if hit not in matches:
+                        matches.append(hit)
             else:
                 keys = TOP_LEVEL_RESOURCES[resource]["name_keys"]
                 for r in records:
@@ -455,10 +462,6 @@ class KimaiAdapter:
                         )
                 # Directly retained deleted/created identifiers.
                 for hit in tracked_hits.get(resource, []):
-                    if hit not in matches:
-                        matches.append(hit)
-            if resource != "rate" and resource in tracked_hits and resource != "comment":
-                for hit in tracked_hits[resource]:
                     if hit not in matches:
                         matches.append(hit)
             counts[resource] = len(matches)
@@ -633,6 +636,10 @@ class KimaiAdapter:
         password = secrets.token_urlsafe(24)
         user_id = None
         try:
+            # Validate the admin web session before creating any user so a
+            # wrong/missing admin password fails closed with zero created
+            # users (partial-setup cleanup can then never leak a user).
+            self._web_login()
             created = self.client.post(
                 "/api/users",
                 json={
@@ -668,10 +675,16 @@ class KimaiAdapter:
             }
             self.allowed_mutation_ids.append(("user", "primary", str(user_id)))
         except Exception as exc:
-            self.tenant_error = (
-                f"disposable tenant setup failed after partial setup "
-                f"(user={user_id or 'none'}): {type(exc).__name__}: {exc}"
-            )
+            if user_id is None:
+                self.tenant_error = (
+                    "disposable tenant setup failed before user creation "
+                    f"(user=none): {type(exc).__name__}: {exc}"
+                )
+            else:
+                self.tenant_error = (
+                    f"disposable tenant setup failed after partial setup "
+                    f"(user={user_id}): {type(exc).__name__}: {exc}"
+                )
             self.tenant = None
 
     def _delete_user(self, user_id: Any, username: str) -> str | None:

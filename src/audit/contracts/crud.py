@@ -26,6 +26,28 @@ def _record_id(call, label: str) -> str:
     return str(rid)
 
 
+def _item_id(value):
+    if isinstance(value, dict):
+        if value.get("id") is not None:
+            return str(value.get("id"))
+        for key in ("user", "customer", "project", "activity", "team"):
+            if key in value:
+                nested = _item_id(value.get(key))
+                if nested is not None:
+                    return nested
+        return None
+    if isinstance(value, (int, str)):
+        return str(value)
+    return None
+
+
+def _contains_id(record: dict, key: str, expected) -> bool:
+    values = record.get(key)
+    if not isinstance(values, list):
+        return False
+    return any(_item_id(value) == str(expected) for value in values)
+
+
 @scenario("crud", "a_system_health", [
     "check_server_status", "get_server_version", "get_timesheet_config",
     "get_color_config", "list_plugins",
@@ -876,10 +898,13 @@ def users(sc) -> None:
 
 
 @scenario("crud", "z_arrays_and_filters", [
-    "create_team", "delete_team_by_id",
-    "create_customer", "update_customer", "delete_customer_by_id",
-    "create_project", "update_project", "delete_project_by_id",
-    "create_activity", "update_activity", "delete_activity_by_id",
+    "create_team", "get_team_by_id", "delete_team_by_id",
+    "create_customer", "get_customer_by_id", "update_customer",
+    "delete_customer_by_id",
+    "create_project", "get_project_by_id", "update_project",
+    "delete_project_by_id",
+    "create_activity", "get_activity_by_id", "update_activity",
+    "delete_activity_by_id",
     "create_timesheet", "delete_timesheet_by_id",
     "list_all_projects", "list_all_activities", "list_all_timesheets",
     "list_all_invoices",
@@ -917,6 +942,58 @@ def arrays_and_filters(sc) -> None:
          "teams": [int(team_id)]},
     )
     aid = track_resource(sc, "activity", record_of(act), "delete_activity_by_id")
+
+    cust_rb = sc.call(
+        "get_customer_by_id teams readback", "get_customer_by_id",
+        {"id": int(cid), "include_all_fields": True},
+    )
+    sc.check("create_customer persists non-empty teams array",
+             _contains_id(record_of(cust_rb), "teams", team_id),
+             f"teams={record_of(cust_rb).get('teams')}",
+             tool="create_customer")
+    proj_rb = sc.call(
+        "get_project_by_id teams readback", "get_project_by_id",
+        {"id": int(pid), "include_all_fields": True},
+    )
+    sc.check("create_project persists non-empty teams array",
+             _contains_id(record_of(proj_rb), "teams", team_id),
+             f"teams={record_of(proj_rb).get('teams')}",
+             tool="create_project")
+    act_rb = sc.call(
+        "get_activity_by_id teams readback", "get_activity_by_id",
+        {"id": int(aid), "include_all_fields": True},
+    )
+    sc.check("create_activity persists non-empty teams array",
+             _contains_id(record_of(act_rb), "teams", team_id),
+             f"teams={record_of(act_rb).get('teams')}",
+             tool="create_activity")
+    team_rb = sc.call(
+        "get_team_by_id membership readback", "get_team_by_id",
+        {"id": int(team_id), "include_all_fields": True},
+    )
+    team_rec = record_of(team_rb)
+    sc.check("create_customer persists team customers membership",
+             _contains_id(team_rec, "customers", cid),
+             f"team customers={team_rec.get('customers')}",
+             tool="create_customer")
+    sc.check("create_project persists team projects membership",
+             _contains_id(team_rec, "projects", pid),
+             f"team projects={team_rec.get('projects')}",
+             tool="create_project")
+    sc.check("create_activity persists team activities membership",
+             _contains_id(team_rec, "activities", aid),
+             f"team activities={team_rec.get('activities')}",
+             tool="create_activity")
+    if tenant_user_id(sc) is not None:
+        sc.check("create_team persists non-empty member_user_ids array",
+                 _contains_id(team_rec, "members", member_uid),
+                 f"team members={team_rec.get('members')}",
+                 tool="create_team")
+    else:
+        sc.check("create_team persists teamlead member",
+                 _contains_id(team_rec, "members", uid),
+                 f"team members={team_rec.get('members')}",
+                 tool="create_team")
 
     now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
     ts = sc.call(

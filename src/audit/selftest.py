@@ -12,6 +12,8 @@ import os
 from toon_mcp import json_to_toon
 
 from .backend import (
+    SNAPSHOT_RESOURCES,
+    KimaiAdapter,
     extract_objects,
     id_shape_tags,
     parse_csrf,
@@ -176,7 +178,20 @@ def test_client_datetime_pagination_public_url() -> None:
     raw = [{"id": 1, "email": "x@example.test", "phone": "123",
             "begin": "2026-01-01T00:00:00+0000", "description": "long"}]
     filtered = _filter_fields(raw, COMMON_FIELDS["customer"])
-    assert set(filtered[0]) == {"id", "email"} or set(filtered[0]) <= COMMON_FIELDS["customer"]
+    assert set(filtered[0]) == {"id"}, f"filtered={filtered}"
+    for non_common in ("email", "phone", "begin", "description"):
+        assert non_common not in filtered[0], (
+            f"non-common field leaked: {non_common}"
+        )
+    raw_common = [{
+        "id": 1, "name": "N", "number": "1", "company": "C",
+        "visible": True, "billable": False, "currency": "USD",
+        "phone": "123", "description": "long",
+    }]
+    filtered_common = _filter_fields(raw_common, COMMON_FIELDS["customer"])
+    assert set(filtered_common[0]) == {
+        "id", "name", "number", "company", "visible", "billable", "currency"
+    }, f"filtered_common={filtered_common}"
 
 
 def test_expect_helpers() -> None:
@@ -254,6 +269,42 @@ def test_expect_helpers() -> None:
     assert has_sensitive_field_keys({"api_key": "x", "password": "y", "name": "ok"}) == [
         "api_key", "password"
     ]
+
+
+def test_residue_tracks_nested_deleted_ids() -> None:
+    adapter = object.__new__(KimaiAdapter)
+    adapter.snapshot_before = {"resources": {}}
+    records = {resource: [] for resource in SNAPSHOT_RESOURCES}
+    records["customer"] = [{"id": 5}]
+    records["comment"] = [{
+        "id": 7,
+        "_owner_kind": "customer",
+        "_owner_id": 5,
+        "_composite": "customer:5:comment:7",
+        "message": "no audit prefix",
+    }]
+    records["rate"] = [{
+        "id": 8,
+        "_owner_kind": "project",
+        "_owner_id": 9,
+        "_composite": "project:9:rate:8",
+        "rate": 10.0,
+    }]
+    adapter.list_records = lambda resource: records[resource]
+    tracked = [
+        {"kind": "comment", "container": "primary:customer:5",
+         "id": "7", "name": ""},
+        {"kind": "rate", "container": "primary:project:9",
+         "id": "8", "name": ""},
+    ]
+    report = adapter.residue("deadbeef", tracked)
+    assert report["counts"]["comment"] == 1, report
+    assert report["counts"]["rate"] == 1, report
+    assert any("id=7" in item for item in report["examples"]["comment"]), report
+    assert any("id=8" in item for item in report["examples"]["rate"]), report
+    records["comment"] = []
+    report_absent = adapter.residue("deadbeef", [tracked[0]])
+    assert report_absent["counts"]["comment"] == 0, report_absent
 
 
 def test_guard_and_link_mapping() -> None:
@@ -407,6 +458,8 @@ def main() -> int:
         ("client datetime/pagination/PUBLIC_URL helpers",
          test_client_datetime_pagination_public_url),
         ("expectation helpers", test_expect_helpers),
+        ("residue tracks nested deleted identifiers",
+         test_residue_tracks_nested_deleted_ids),
         ("owned-target guard/link mapping/numeric payload/containers",
          test_guard_and_link_mapping),
         ("backend/report/cleanup helpers", test_backend_and_report_helpers),

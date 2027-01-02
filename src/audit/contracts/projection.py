@@ -171,9 +171,10 @@ def single_get_projection(sc) -> None:
             "sample."
         )
 
-    idl = sc.call("list_all_invoices default", "list_all_invoices", {})
+    idl = sc.call("list_all_invoices default", "list_all_invoices",
+                  {"page": 0, "size": 0})
     ifl = sc.call("list_all_invoices include_all_fields", "list_all_invoices",
-                  {"include_all_fields": True})
+                  {"page": 0, "size": 0, "include_all_fields": True})
     idi, _ = list_payload(idl)
     ifi, _ = list_payload(ifl)
     sc.check("list_all_invoices default/full both return list envelopes",
@@ -337,20 +338,23 @@ def list_projection_and_gate(sc) -> None:
     sc.cleanup("remove_favorite_timesheet", {"id": int(tid)})
 
     list_specs = [
-        ("customer", "list_all_customers", {}, str(cid)),
-        ("project", "list_all_projects", {"visible": 3}, str(pid)),
-        ("activity", "list_all_activities", {"visible": 3}, str(aid)),
-        ("timesheet", "list_all_timesheets", {"user": "all"}, str(tid)),
+        ("customer", "list_all_customers", {"page": 0, "size": 0}, str(cid)),
+        ("project", "list_all_projects",
+         {"visible": 3, "page": 0, "size": 0}, str(pid)),
+        ("activity", "list_all_activities",
+         {"visible": 3, "page": 0, "size": 0}, str(aid)),
+        ("timesheet", "list_all_timesheets",
+         {"user": "all", "page": 0, "size": 0}, str(tid)),
         ("timesheet", "list_recent_timesheets", {"size": 50}, None),
         ("timesheet", "list_active_timesheets", {}, str(atid)),
-        ("team", "list_all_teams", {}, str(team_id)),
+        ("team", "list_all_teams", {"page": 0, "size": 0}, str(team_id)),
         ("rate", "list_customer_rates", {"id": int(cid)}, None),
         ("comment", "list_customer_comments", {"id": int(cid)}, None),
         ("rate", "list_project_rates", {"id": int(pid)}, None),
         ("comment", "list_project_comments", {"id": int(pid)}, None),
         ("rate", "list_activity_rates", {"id": int(aid)}, None),
         ("timesheet", "list_favorite_timesheets", {}, str(tid)),
-        ("user", "list_all_users", {"visible": 3}, str(uid)),
+        ("user", "list_all_users", {"visible": 3, "page": 0, "size": 0}, str(uid)),
     ]
     for resource, list_tool, params, fixture_id in list_specs:
         common = COMMON_FIELDS[resource]
