@@ -1,37 +1,36 @@
 # Kimai MCP Multitenant Proxy Server
 
 This repository contains a Model Context Protocol (MCP) server that acts
-as a secure, multi-tenant proxy between an AI Assistant and the Kimai
-backend API. It exposes **73 MCP tools** covering **10 resource domains**
-with full CRUD, rates, comments, team relationships, favorites, and
-timesheet management.
+as a secure, multi-tenant proxy between an AI Assistant and the
+Kimai backend API. It exposes **73 MCP tools** covering
+10 resource domains with full CRUD, rates, comments, team relationships,
+favorites, and timesheet management.
 
 ## ✨ Features
 
 - **🔑 Identity Passthrough** — Extracts the `Authorization: Bearer <token>`
-  header from incoming HTTP requests and forwards it to the Kimai API
-  without server-side authentication.
+  header from incoming HTTP requests and forwards it to the Kimai
+  API without server-side authentication.
 - **👥 Multi-Tenancy** — Uses Python `contextvars` to maintain thread-safe
   user identity isolation, ensuring all AI-driven actions are scoped to
   the authenticated user's permissions.
-- **📊 Full Kimai Coverage** — 73 tools mapped to Kimai API endpoints
-  across 10 resource domains.
+- **📊 Full Kimai Coverage** — 73 tools mapped to Kimai
+  API endpoints across 10 resource domains.
 - **⚡ TOON Optimization** — Bulk list responses are automatically compressed
   using TOON (Token-Optimized Object Notation) to reduce token consumption
   and maximize context window efficiency.
 - **🚀 Efficient Gets** — GET responses return only commonly used fields by
   default. Full objects are available via an `include_all_fields` flag.
-- **🧪 Comprehensive Testing** — 97 automated tests covering all tool domains,
-  run via the test runner pipeline.
-- **🏷️ Tool Annotations** — All tools expose standard MCP ToolAnnotations hints
-  (readOnlyHint, destructiveHint, idempotentHint, openWorldHint). The tags field carries
-  grouping metadata (basic/primary/advanced + kimai).
+- **🧪 Comprehensive Testing** — 152 automated tests covering all tool
+  domains, run via the test runner pipeline.
+- **🏷️ Tool Annotations** — All tools expose standard MCP ToolAnnotations hints (readOnlyHint, destructiveHint, idempotentHint, openWorldHint). The tags field carries grouping metadata (basic/primary/advanced + kimai).
 
 ## 🔧 Environment Variables
 
 | Variable | Required | Description |
 |----------|----------|-------------|
 | `KIMAI_BASE_URL` | Yes | Docker-internal URL of the Kimai API (e.g. `http://kimai-app:8001`). |
+| `KIMAI_PUBLIC_URL` | No | External client-facing URL of your Kimai instance (e.g. `https://kimai.example.com`). When set, certain tools apply this base URL to the response. Falls back to `KIMAI_BASE_URL` if unset. |
 | `MCP_SERVER_PORT` | Yes | Port number the MCP server listens on |
 | `ALLOW_ALL_AGGREGATE` | No | When `true`, aggregate listing tools honor the `include_all_fields` parameter. When `false` (default), the parameter is silently forced to `False` for aggregate list operations. |
 | `IS_STATEFUL` | No | When `true`, uses stateful Streamable HTTP with session tracking. When `false` (default), uses stateless mode. |
@@ -40,15 +39,15 @@ timesheet management.
 
 1. Ensure you have Python 3.12+ installed.
 2. Install dependencies:
-   ```bash
-   pip install fastmcp httpx pydantic uvicorn toon-mcp-server
-   ```
+    ```bash
+    pip install fastmcp httpx pydantic uvicorn toon-mcp-server
+    ```
 3. Run the server:
-   ```bash
-   export KIMAI_BASE_URL=http://kimai-app:8001
-   export MCP_SERVER_PORT=80
-   python -m src.main
-   ```
+    ```bash
+    export KIMAI_BASE_URL=http://localhost:8001
+    export MCP_SERVER_PORT=80
+    python -m src.main
+    ```
 
 ## 🐳 Docker Deployment
 
@@ -58,27 +57,35 @@ Build and run the server using Docker:
 docker build -t kimai-mcp:latest .
 docker run -d --name kimai-mcp \
     -e KIMAI_BASE_URL="http://kimai-app:8001" \
+    -e KIMAI_PUBLIC_URL="https://kimai.example.com" \
     -e MCP_SERVER_PORT=80 \
     kimai-mcp:latest
 ```
 
-The MCP server serves at `http://kimai-mcp:80/mcp` (Streamable HTTP).
+The MCP server serves at `http://kimai-mcp:80/mcp`
+(Streamable HTTP).
 
 ## ⚠️ Important Notes
 
 - **📋 `include_all_fields`** — The `include_all_fields` parameter (available
-  on all `get_*` and `list_*` tools) controls whether all available fields
-  are included in responses. Defaults to `False` for performance; set to
-  `True` only when additional fields are needed.
-- **🔒 `ALLOW_ALL_AGGREGATE`** — Controls whether aggregate listing tools respect the `include_all_fields` parameter. When set to `false` (default), all aggregate list operations silently return only default fields regardless of the caller's request.
+  on all projectable `get_*` and `list_*` tools) controls whether all available
+  fields are included in responses. Defaults to `False` for performance; set
+  to `True` only when additional fields are needed.
+- **🔒 `ALLOW_ALL_AGGREGATE`** — Controls whether aggregate listing tools
+  respect the `include_all_fields` parameter. When set to `false` (default),
+  all aggregate list operations silently return only default fields regardless
+  of the caller's request.
 - **⚡ TOON Compression** — All bulk list responses are automatically
-  compressed using TOON to reduce token consumption by 30-60%.
+  compressed using TOON (Token-Optimized Object Notation) to reduce token
+  consumption by 30-60%.
 - **📝 Required Fields & Defaults** — Each `create_*` tool requires specific
-  key fields (e.g. `name` for resources). All other fields default to empty strings or reasonable values.
+  key fields (e.g. `name` for resources). All other fields default to
+  empty strings or reasonable values.
 
 ## 🛠️ API Tool Mapping
 
-The server implements 73 MCP tools organized into the following categories:
+The server implements 73 MCP tools organized into the following
+categories:
 
 ### 📡 System & Configuration (5 tools)
 - `check_server_status` — Check backend connectivity

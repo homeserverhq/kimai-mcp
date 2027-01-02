@@ -32,10 +32,14 @@ COMMON_FIELDS: dict[str, set[str]] = {
     "plugin": {"name", "version"},
 }
 
-_DATETIME_INPUT = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$")
+_DATETIME_INPUT = re.compile(
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$"
+)
 _DATETIME_PREFIX = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}")
 _DATE_ONLY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _DATETIME_OUTPUT = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})([+-]\d{2})(\d{2})$")
+_DATETIME_PAYLOAD_KEYS = {"begin", "end", "start", "modified_after"}
+_DATE_ONLY_PAYLOAD_KEYS = {"orderDate", "lockedUntil"}
 
 
 def _filter_fields(data: Any, common_set: set[str]) -> Any:
@@ -48,30 +52,70 @@ def _filter_fields(data: Any, common_set: set[str]) -> Any:
 
 
 def _parse_explicit_datetime(value: str) -> dt.datetime:
-    if _DATETIME_INPUT.match(value):
-        return dt.datetime.fromisoformat(value)
-    if _DATETIME_PREFIX.match(value):
-        raise ValueError(
-            f"Invalid datetime: {value}. Timezone offset is required. "
-            "Must use format: 2026-06-22T15:00:00-04:00"
-        )
-    # Non-datetime strings are left alone; callers only invoke this on datetime fields.
+    if isinstance(value, str) and _DATETIME_INPUT.match(value):
+        return dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
     raise ValueError(
-        f"Invalid datetime: {value}. Must use format: 2026-06-22T15:00:00-04:00"
+        f"Invalid datetime: {value}. Timezone offset is required. "
+        "Must use format: 2026-06-22T15:00:00-04:00"
     )
 
 
 def _normalize_datetime(value: str) -> str:
     """Validate an offset-aware ISO datetime and convert it to UTC ISO form."""
-    if _DATETIME_INPUT.match(value):
-        parsed = dt.datetime.fromisoformat(value)
-        return parsed.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+00:00")
-    if _DATETIME_PREFIX.match(value):
+    parsed = _parse_explicit_datetime(value)
+    return parsed.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+
+
+def _validate_date_only(value: str) -> str:
+    if not isinstance(value, str) or not _DATE_ONLY.match(value):
         raise ValueError(
-            f"Invalid datetime: {value}. Timezone offset is required. "
-            "Must use format: 2026-06-22T15:00:00-04:00"
+            f"Invalid date: {value}. Must use ISO 8601 date format: 2026-06-22"
         )
+    dt.date.fromisoformat(value)
     return value
+
+
+def _validate_origin(value: str, label: str) -> str:
+    origin = (value or "").strip().rstrip("/")
+    if not origin or not re.match(r"^https?://[^/\s]+$", origin):
+        raise ValueError(
+            f"{label} must be an http(s) origin without a path, got {value!r}"
+        )
+    return origin
+
+
+def _rewrite_public_urls(value: Any, internal_origin: str, public_origin: str) -> Any:
+    internal = (internal_origin or "").strip().rstrip("/")
+    public = (public_origin or "").strip().rstrip("/")
+    if not internal or not public or internal == public:
+        return value
+    if isinstance(value, str):
+        pattern = re.compile(re.escape(internal) + r"""(?=$|[/?#"'\s<])""")
+        return pattern.sub(public, value)
+    if isinstance(value, list):
+        return [_rewrite_public_urls(item, internal, public) for item in value]
+    if isinstance(value, dict):
+        return {
+            k: _rewrite_public_urls(v, internal, public)
+            for k, v in value.items()
+        }
+    return value
+
+
+def _validate_pagination(page: Any, size: Any) -> tuple[int, int]:
+    if isinstance(page, bool) or not isinstance(page, int) or page < 0:
+        raise ValueError(
+            f"Invalid page: {page!r} (must be an integer >= 0; 0 returns all records)"
+        )
+    if isinstance(size, bool) or not isinstance(size, int):
+        raise ValueError(
+            f"Invalid size: {size!r} (must be an integer between 0 and 500)"
+        )
+    if size < 0 or size > 500:
+        raise ValueError(
+            f"Invalid size: {size} (must be between 0 and 500; 0 uses backend default)"
+        )
+    return page, size
 
 
 def _denormalize_datetime(value: str) -> str:
@@ -94,18 +138,26 @@ def _denormalize_response(data: Any) -> Any:
     return data
 
 
-def _clean_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    """Drop None/empty optional container values and normalize datetimes."""
+def _clean_payload(
+    payload: dict[str, Any],
+    *,
+    datetime_keys: tuple[str, ...] = (),
+    date_keys: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    """Drop None/empty optional container values and normalize date classes."""
     cleaned: dict[str, Any] = {}
     for key, value in payload.items():
         if value is None:
             continue
+        if key == "budgetType" and value == "":
+            continue
         if key in {"teams", "member_user_ids"} and value == []:
             continue
-        if isinstance(value, str):
-            cleaned[key] = _normalize_datetime(value)
-        else:
-            cleaned[key] = value
+        if key in datetime_keys and isinstance(value, str) and value != "":
+            value = _normalize_datetime(value)
+        elif key in date_keys and isinstance(value, str) and value != "":
+            value = _validate_date_only(value)
+        cleaned[key] = value
     return cleaned
 
 
@@ -118,6 +170,9 @@ class KimaiClient:
             raise ValueError(
                 "Kimai URL required. Set KIMAI_BASE_URL env var or pass base_url."
             )
+        self.public_url = _validate_origin(
+            os.getenv("KIMAI_PUBLIC_URL") or self.base_url, "KIMAI_PUBLIC_URL"
+        )
 
     def _get_headers(self, api_key: Optional[str] = None) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}
@@ -149,8 +204,10 @@ class KimaiClient:
                 raise KimaiAPIError(response.status_code, message, details)
             content_type = response.headers.get("content-type", "")
             if content_type.startswith("application/json"):
-                return response.json()
-            return {"text": response.text}
+                result = response.json()
+            else:
+                result = {"text": response.text}
+        return _rewrite_public_urls(result, self.base_url, self.public_url)
 
     async def get(self, path: str, api_key: Optional[str] = None, **kwargs: Any) -> Any:
         return await self.request("GET", path, api_key, **kwargs)
@@ -251,6 +308,7 @@ class KimaiClient:
         page: int = 0,
         size: int = 0,
     ) -> Any:
+        page, size = _validate_pagination(page, size)
         params: dict[str, Any] = {"visible": visible, "order": order, "orderBy": orderBy}
         if term:
             params["term"] = term
@@ -399,6 +457,7 @@ class KimaiClient:
         page: int = 0,
         size: int = 0,
     ) -> Any:
+        page, size = _validate_pagination(page, size)
         customers = customers or []
         params: list[tuple[str, Any]] = [("visible", visible), ("order", order), ("orderBy", orderBy)]
         if customer:
@@ -436,7 +495,8 @@ class KimaiClient:
         api_key: Optional[str] = None,
         include_all_fields: bool = False,
     ) -> Any:
-        payload = _clean_payload(payload)
+        payload = _clean_payload(payload,
+                                 date_keys=("orderDate", "lockedUntil", "start", "end"))
         for key in ("orderDate", "start", "end", "lockedUntil", "budgetType"):
             if payload.get(key) == "":
                 payload.pop(key, None)
@@ -450,7 +510,8 @@ class KimaiClient:
         api_key: Optional[str] = None,
         include_all_fields: bool = False,
     ) -> Any:
-        payload = _clean_payload(payload)
+        payload = _clean_payload(payload,
+                                 date_keys=("orderDate", "lockedUntil", "start", "end"))
         for key in ("orderDate", "start", "end", "lockedUntil", "budgetType"):
             if payload.get(key) == "":
                 payload.pop(key, None)
@@ -563,6 +624,7 @@ class KimaiClient:
         page: int = 0,
         size: int = 0,
     ) -> Any:
+        page, size = _validate_pagination(page, size)
         projects = projects or []
         params: list[tuple[str, Any]] = [
             ("visible", visible), ("orderBy", orderBy), ("order", order)
@@ -686,6 +748,7 @@ class KimaiClient:
         page: int = 0,
         size: int = 0,
     ) -> Any:
+        page, size = _validate_pagination(page, size)
         users = users or []
         customers = customers or []
         projects = projects or []
@@ -704,7 +767,8 @@ class KimaiClient:
         if activity:
             params.append(("activity", activity))
         self._add_multi(params, "activities", activities)
-        self._add_multi(params, "tags", tags)
+        for tag in tags:
+            params.append(("tags", tag))
         if begin:
             params.append(("begin", await self._query_datetime(begin, api_key)))
         if end:
@@ -745,7 +809,7 @@ class KimaiClient:
         api_key: Optional[str] = None,
         include_all_fields: bool = False,
     ) -> Any:
-        payload = _clean_payload(payload)
+        payload = _clean_payload(payload, datetime_keys=("begin", "end"))
         if payload.get("end") == "":
             payload.pop("end", None)
         if payload.get("tags") == "":
@@ -768,7 +832,7 @@ class KimaiClient:
         api_key: Optional[str] = None,
         include_all_fields: bool = False,
     ) -> Any:
-        payload = _clean_payload(payload)
+        payload = _clean_payload(payload, datetime_keys=("begin", "end"))
         if payload.get("end") == "":
             payload.pop("end", None)
         if payload.get("tags") == "":
@@ -796,6 +860,7 @@ class KimaiClient:
         begin: str = "",
         size: int = 10,
     ) -> Any:
+        size = _validate_pagination(0, size)[1]
         params: dict[str, Any] = {}
         if begin:
             params["begin"] = await self._query_datetime(begin, api_key)
@@ -833,6 +898,7 @@ class KimaiClient:
         if copy:
             payload["copy"] = copy
         if begin:
+            _normalize_datetime(begin)
             payload["begin"] = await self._query_datetime(begin, api_key)
         data = await self.patch(
             f"/api/timesheets/{timesheet_id}/restart",
@@ -870,6 +936,7 @@ class KimaiClient:
         page: int = 0,
         size: int = 0,
     ) -> Any:
+        page, size = _validate_pagination(page, size)
         params: dict[str, Any] = {}
         if page > 0:
             params["page"] = page
@@ -1005,6 +1072,7 @@ class KimaiClient:
         page: int = 0,
         size: int = 0,
     ) -> Any:
+        page, size = _validate_pagination(page, size)
         customers = customers or []
         status = status or []
         params: list[tuple[str, Any]] = []
@@ -1063,6 +1131,7 @@ class KimaiClient:
         page: int = 0,
         size: int = 0,
     ) -> Any:
+        page, size = _validate_pagination(page, size)
         params: dict[str, Any] = {"visible": visible, "orderBy": orderBy, "order": order}
         if term:
             params["term"] = term
